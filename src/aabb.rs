@@ -35,14 +35,6 @@ impl Aabb {
             Interval::new(min.y, max.y),
             Interval::new(min.z, max.z),
         )
-        .padded_to_mins()
-    }
-
-    pub fn get_corners(&self) -> (Vec3, Vec3) {
-        (
-            Vec3::new(self.x.min, self.y.min, self.z.min),
-            Vec3::new(self.x.max, self.y.max, self.z.max),
-        )
     }
 
     pub const fn merged(a: Self, b: Self) -> Self {
@@ -72,52 +64,22 @@ impl Aabb {
         }
     }
 
-    pub const fn padded_to_mins(&self) -> Self {
-        const DELTA: f32 = 0.001;
-        Self::new(
-            if self.x.size() < DELTA {
-                self.x.expanded(DELTA)
-            } else {
-                self.x
-            },
-            if self.y.size() < DELTA {
-                self.y.expanded(DELTA)
-            } else {
-                self.y
-            },
-            if self.z.size() < DELTA {
-                self.z.expanded(DELTA)
-            } else {
-                self.z
-            },
-        )
-    }
-
-    pub fn hit(&self, ray: Ray, mut ray_t: Interval) -> bool {
-        for axis in 0..=2 {
-            let axis_interval = self[axis];
-            let adinv = 1.0 / ray.direction[axis];
-
-            let t0 = (axis_interval.min - ray.origin[axis]) * adinv;
-            let t1 = (axis_interval.max - ray.origin[axis]) * adinv;
-
-            if t0 < t1 {
-                if t0 > ray_t.min {
-                    ray_t.min = t0;
+    #[inline]
+    pub fn hit(&self, ray: Ray, inv_direction: Vec3, mut ray_t: Interval) -> bool {
+        for axis in 0..3 {
+            let bounds = self[axis];
+            if ray.direction[axis] == 0.0 {
+                if !bounds.contains(ray.origin[axis]) {
+                    return false;
                 }
-                if t1 < ray_t.max {
-                    ray_t.max = t1;
-                }
-            } else {
-                if t1 > ray_t.min {
-                    ray_t.min = t1;
-                }
-                if t0 < ray_t.max {
-                    ray_t.max = t0;
-                }
+                continue;
             }
 
-            if ray_t.max <= ray_t.min {
+            let t0 = (bounds.min - ray.origin[axis]) * inv_direction[axis];
+            let t1 = (bounds.max - ray.origin[axis]) * inv_direction[axis];
+            ray_t.min = ray_t.min.max(t0.min(t1));
+            ray_t.max = ray_t.max.min(t0.max(t1));
+            if ray_t.max < ray_t.min {
                 return false;
             }
         }

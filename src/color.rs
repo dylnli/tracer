@@ -11,19 +11,9 @@ fn linear_to_gamma(linear: f32) -> f32 {
 
 #[inline]
 pub fn vec3_to_rgb8(color_vec: Vec3) -> image::Rgb<u8> {
-    let mut r = linear_to_gamma(color_vec.x);
-    let mut g = linear_to_gamma(color_vec.y);
-    let mut b = linear_to_gamma(color_vec.z);
-
-    if r != r {
-        r = 0.0;
-    }
-    if g != g {
-        g = 0.0;
-    }
-    if b != b {
-        b = 0.0;
-    }
+    let r = linear_to_gamma(color_vec.x);
+    let g = linear_to_gamma(color_vec.y);
+    let b = linear_to_gamma(color_vec.z);
 
     const INTENSITY_INTERVAL: Interval = Interval::new(0.0, 0.999);
     let r_byte = (256.0 * INTENSITY_INTERVAL.clamp(r)) as u8;

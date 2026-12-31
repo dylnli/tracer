@@ -7,7 +7,7 @@ use crate::{
     aabb::Aabb,
     hit::{HitRecord, Hittable},
     interval::Interval,
-    material::Material,
+    material::Bsdf,
     ray::Ray,
 };
 
@@ -17,7 +17,7 @@ pub struct Quad {
     u: Vec3,
     v: Vec3,
     uvs: [Vec2; 4], // q, q + u, q + v, q + u + v
-    material: Arc<dyn Material>,
+    material: Arc<dyn Bsdf>,
     bbox: Aabb,
     normal: Vec3,
     d: f32,
@@ -26,7 +26,7 @@ pub struct Quad {
 }
 
 impl Quad {
-    pub fn new(q: Vec3, u: Vec3, v: Vec3, uvs: [Vec2; 4], material: Arc<dyn Material>) -> Self {
+    pub fn new(q: Vec3, u: Vec3, v: Vec3, uvs: [Vec2; 4], material: Arc<dyn Bsdf>) -> Self {
         let bbox_diagonal1 = Aabb::from_corners(q, q + u + v);
         let bbox_diagonal2 = Aabb::from_corners(q + u, q + v);
         let bbox = Aabb::merged(bbox_diagonal1, bbox_diagonal2);
@@ -59,7 +59,7 @@ impl Quad {
 }
 
 impl Hittable for Quad {
-    fn hit(&self, ray: Ray, ray_t: Interval, _rng: &mut dyn RngCore) -> Option<HitRecord> {
+    fn hit(&self, ray: Ray, ray_t: Interval, _rng: &mut dyn RngCore) -> Option<HitRecord<'_>> {
         let denom = self.normal.dot(ray.direction);
 
         // ray is parallel to plane
@@ -91,14 +91,13 @@ impl Hittable for Quad {
             + (1.0 - alpha) * beta * self.uvs[2]
             + alpha * beta * self.uvs[3];
 
-        Some(HitRecord {
-            point: hit_point,
-            normal: self.normal,
-            material: self.material.clone(),
+        Some(HitRecord::new(
+            ray,
             t,
             uv,
-            front_face: denom <= 0.0,
-        })
+            self.normal,
+            self.material.as_ref(),
+        ))
     }
 
     fn bounding_box(&self) -> Aabb {

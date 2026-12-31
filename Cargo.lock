@@ -944,7 +944,6 @@ name = "tracer"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "either",
  "glam",
  "image",
  "rand 0.9.0",

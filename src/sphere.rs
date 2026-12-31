@@ -7,7 +7,7 @@ use crate::{
     aabb::Aabb,
     hit::{HitRecord, Hittable},
     interval::Interval,
-    material::Material,
+    material::Bsdf,
     onb::Onb,
     ray::Ray,
 };
@@ -16,12 +16,12 @@ use crate::{
 pub struct Sphere {
     pub center: Vec3,
     pub radius: f32,
-    pub material: Arc<dyn Material>,
+    pub material: Arc<dyn Bsdf>,
     bbox: Aabb,
 }
 
 impl Sphere {
-    pub fn new(center: Vec3, radius: f32, material: Arc<dyn Material>) -> Self {
+    pub fn new(center: Vec3, radius: f32, material: Arc<dyn Bsdf>) -> Self {
         let r = radius.max(0.0);
         let rvec = Vec3::splat(r);
         Self {
@@ -36,7 +36,7 @@ impl Sphere {
         // point: point on sphere of radius one centered at origin
         // u: [0,1] of angle around y axis from x=-1.
         // v: [0,1] of angle from y=-1 to y=+1.
-        let theta = (-point.y).acos();
+        let theta = (-point.y).clamp(-1.0, 1.0).acos();
         let phi = (-point.z).atan2(point.x) + PI;
 
         Vec2::new(phi / (2.0 * PI), theta / PI)
@@ -59,7 +59,7 @@ impl Sphere {
 }
 
 impl Hittable for Sphere {
-    fn hit(&self, ray: Ray, ray_t: Interval, _rng: &mut dyn RngCore) -> Option<HitRecord> {
+    fn hit(&self, ray: Ray, ray_t: Interval, _rng: &mut dyn RngCore) -> Option<HitRecord<'_>> {
         let origin_center = self.center - ray.origin;
         let a = ray.direction.length_squared();
         // let b = -2.0 * ray.direction.dot(origin_center);
@@ -83,18 +83,16 @@ impl Hittable for Sphere {
         }
 
         let point = ray.at(root);
-        let outward_normal = (point - self.center) / self.radius;
+        let outward_normal = (point - self.center).normalize();
 
-        let mut hit_record = HitRecord {
-            point,
-            material: self.material.clone(),
-            t: root,
-            uv: Self::get_sphere_uv(outward_normal),
-            normal: Vec3::ZERO,
-            front_face: false,
-        };
-        hit_record.set_face_normal(ray, outward_normal);
-        Some(hit_record)
+        let uv = Self::get_sphere_uv(outward_normal);
+        Some(HitRecord::new(
+            ray,
+            root,
+            uv,
+            outward_normal,
+            self.material.as_ref(),
+        ))
     }
 
     fn bounding_box(&self) -> Aabb {

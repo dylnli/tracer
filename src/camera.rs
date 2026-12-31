@@ -1,20 +1,12 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicU32},
-};
+use std::sync::atomic::{AtomicU32, Ordering};
 
-use either::Either;
 use glam::Vec3;
 use rand::Rng;
 use rayon::iter::ParallelIterator;
 
 use crate::{
-    color::vec3_to_rgb8,
-    hit::Hittable,
-    interval::Interval,
-    pdf::{HittablePdf, MixturePdf, Pdf},
-    ray::Ray,
-    util::random_in_unit_disk,
+    color::vec3_to_rgb8, hit::Hittable, hittable_list::HittableList, interval::Interval,
+    material::BsdfSample, ray::Ray, util::random_in_unit_disk,
 };
 
 #[derive(Debug)]
@@ -39,47 +31,32 @@ impl Camera {
     pub fn render_threaded(
         &self,
         world: &impl Hittable,
-        lights: Arc<dyn Hittable>,
+        lights: &HittableList,
         imgbuf: &mut image::RgbImage,
     ) {
         let start = std::time::Instant::now();
 
         let pixels_done = AtomicU32::new(0);
         let total_pixels = self.image_width * self.image_height;
-        let is_done = AtomicBool::new(false);
-        rayon::join(
-            || {
-                loop {
-                    let progress = (pixels_done.load(std::sync::atomic::Ordering::Relaxed) as f32
-                        / total_pixels as f32)
-                        * 100.0;
-                    eprint!("\rProgress: {}%", progress as u32);
-                    if is_done.load(std::sync::atomic::Ordering::Relaxed) {
-                        break;
+        let progress_step = total_pixels.div_ceil(100);
+        imgbuf
+            .par_enumerate_pixels_mut()
+            .for_each_init(rand::rng, |rng, (x, y, pixel)| {
+                let mut pixel_color = Vec3::ZERO;
+                for s_y in 0..self.sqrt_spp {
+                    for s_x in 0..self.sqrt_spp {
+                        let ray = self.get_ray(x, y, s_x, s_y, rng);
+                        pixel_color += self.ray_color(ray, self.max_depth, world, lights, rng);
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(50));
                 }
-            },
-            || {
-                imgbuf
-                    .par_enumerate_pixels_mut()
-                    .for_each_init(rand::rng, |rng, (x, y, pixel)| {
-                        let mut pixel_color = Vec3::ZERO;
-                        for s_y in 0..self.sqrt_spp {
-                            for s_x in 0..self.sqrt_spp {
-                                let ray = self.get_ray(x, y, s_x, s_y, rng);
-                                pixel_color +=
-                                    self.ray_color(ray, self.max_depth, world, lights.clone(), rng);
-                            }
-                        }
 
-                        *pixel = vec3_to_rgb8(self.pixel_samples_scale * pixel_color);
-                        pixels_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    });
-                is_done.store(true, std::sync::atomic::Ordering::Relaxed);
-            },
-        );
-        eprintln!("");
+                *pixel = vec3_to_rgb8(self.pixel_samples_scale * pixel_color);
+                let done = pixels_done.fetch_add(1, Ordering::Relaxed) + 1;
+                if done.is_multiple_of(progress_step) || done == total_pixels {
+                    eprint!("\rProgress: {}%", 100 * done as u64 / total_pixels as u64);
+                }
+            });
+        eprintln!();
         eprintln!("Done.");
 
         eprintln!("Rendering finished in {:?}", start.elapsed());
@@ -88,7 +65,7 @@ impl Camera {
     pub fn render(
         &self,
         world: &impl Hittable,
-        lights: Arc<dyn Hittable>,
+        lights: &HittableList,
         imgbuf: &mut image::RgbImage,
         rng: &mut impl Rng,
     ) {
@@ -106,14 +83,14 @@ impl Camera {
             for s_y in 0..self.sqrt_spp {
                 for s_x in 0..self.sqrt_spp {
                     let ray = self.get_ray(x, y, s_x, s_y, rng);
-                    pixel_color += self.ray_color(ray, self.max_depth, world, lights.clone(), rng);
+                    pixel_color += self.ray_color(ray, self.max_depth, world, lights, rng);
                 }
             }
 
             *pixel = vec3_to_rgb8(self.pixel_samples_scale * pixel_color);
             pixel_num += 1;
         }
-        eprintln!("");
+        eprintln!();
         eprintln!("Done.");
 
         eprintln!("Rendering finished in {:?}", start.elapsed());
@@ -249,53 +226,54 @@ impl Camera {
         ray: Ray,
         depth: i32,
         world: &impl Hittable,
-        lights: Arc<dyn Hittable>,
+        lights: &HittableList,
         rng: &mut impl rand::Rng,
     ) -> Vec3 {
         if depth <= 0 {
             return Vec3::ZERO;
         }
 
-        let Some(hit_record) = world.hit(ray, Interval::new(0.001, f32::INFINITY), rng) else {
+        let Some(hit) = world.hit(ray, Interval::new(0.001, f32::INFINITY), rng) else {
             return self.background_color;
         };
 
-        let emitted_color =
-            hit_record
-                .material
-                .emitted(&hit_record, hit_record.uv, hit_record.point);
-
-        let Some(scatter_record) = hit_record.material.scatter(ray, &hit_record, rng) else {
-            return emitted_color;
+        let bsdf = hit.material;
+        let emitted = bsdf.emitted(&hit);
+        let wo = -ray.direction.normalize();
+        let p_light = if lights.objects.is_empty() {
+            0.0
+        } else {
+            bsdf.light_probability()
+        };
+        let sample = if p_light > 0.0 && rng.random::<f32>() < p_light {
+            BsdfSample::Direction(lights.random(hit.point, rng).normalize())
+        } else if let Some(sample) = bsdf.sample(&hit, wo, rng) {
+            sample
+        } else {
+            return emitted;
         };
 
-        match scatter_record.pdf_or_skip_ray {
-            Either::Left(scatter_pdf) => {
-                let lights_pdf = Arc::new(HittablePdf::new(lights.clone(), hit_record.point));
-                let mixture_pdf = MixturePdf::new(lights_pdf, scatter_pdf);
-
-                let scattered_ray = Ray::new(hit_record.point, mixture_pdf.generate(rng));
-                let pdf_value = mixture_pdf.value(scattered_ray.direction, rng);
-
-                if !pdf_value.is_finite() || pdf_value <= 0.0 {
-                    return emitted_color;
+        let (direction, weight) = match sample {
+            BsdfSample::Direction(wi) => {
+                let eval = bsdf.evaluate(&hit, wo, wi);
+                if eval.value == Vec3::ZERO {
+                    return emitted;
                 }
 
-                let scattering_pdf =
-                    hit_record
-                        .material
-                        .scattering_pdf(ray, &hit_record, scattered_ray);
-
-                let sample_color = self.ray_color(scattered_ray, depth - 1, world, lights, rng);
-                let scatter_color =
-                    (scatter_record.attenuation * scattering_pdf * sample_color) / pdf_value;
-
-                emitted_color + scatter_color
+                // Either sampler could have generated wi. Use the full mixture density.
+                let mut pdf = (1.0 - p_light) * eval.pdf;
+                if p_light > 0.0 {
+                    pdf += p_light * lights.pdf_value(hit.point, wi, rng);
+                }
+                if !pdf.is_finite() || pdf <= 0.0 {
+                    return emitted;
+                }
+                (wi, eval.value / pdf)
             }
-            Either::Right(skip_pdf_ray) => {
-                scatter_record.attenuation
-                    * self.ray_color(skip_pdf_ray, depth - 1, world, lights, rng)
-            }
-        }
+            BsdfSample::Delta { direction, weight } => (direction, weight / (1.0 - p_light)),
+        };
+
+        let scattered = Ray::new(hit.point, direction);
+        emitted + weight * self.ray_color(scattered, depth - 1, world, lights, rng)
     }
 }

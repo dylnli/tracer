@@ -1,130 +1,121 @@
 use std::sync::Arc;
 
-use glam::Vec3;
 use rand::RngCore;
 
 use crate::{
     aabb::Aabb,
-    hit::{EmptyHittable, HitRecord, Hittable},
+    hit::{HitRecord, Hittable},
     hittable_list::HittableList,
     interval::Interval,
     ray::Ray,
 };
 
 #[derive(Debug)]
-pub struct BvhNode {
-    left: Arc<dyn Hittable>,
-    right: Arc<dyn Hittable>,
+struct Node {
     bbox: Aabb,
+    first: usize,
+    count: usize,
+    // Index just past this subtree. A miss skips both children.
+    next: usize,
 }
 
-impl BvhNode {
-    pub fn new(objects: &mut Vec<Arc<dyn Hittable>>, start: usize, end: usize, depth: i32) -> Self {
-        // Negative depth for infinite depth
-        if depth == 0 {
-            let list = HittableList::from_vec(&mut objects[start..end].to_vec());
-            let bbox = list.bounding_box();
-            return Self {
-                left: Arc::new(list),
-                right: Arc::new(EmptyHittable),
-                bbox,
-            };
-        }
+#[derive(Debug)]
+pub struct Bvh<T> {
+    objects: Vec<T>,
+    nodes: Vec<Node>,
+}
 
+impl<T> Bvh<T> {
+    pub fn new(objects: impl IntoIterator<Item = T>, bounds: impl Fn(&T) -> Aabb) -> Self {
+        // Cache bounds during partitioning, then keep only the reordered objects.
+        let mut items: Vec<_> = objects.into_iter().map(|obj| (bounds(&obj), obj)).collect();
+        let mut nodes = Vec::new();
+        Self::build(&mut items, 0, &mut nodes);
+        let objects = items.into_iter().map(|(_, obj)| obj).collect();
+        Self { objects, nodes }
+    }
+
+    fn build(items: &mut [(Aabb, T)], first: usize, nodes: &mut Vec<Node>) {
         let mut bbox = Aabb::EMPTY;
-        for object in &objects[start..end] {
-            bbox.merge(object.bounding_box());
+        for (bounds, _) in items.iter() {
+            bbox.merge(*bounds);
         }
 
+        let index = nodes.len();
+        nodes.push(Node {
+            bbox,
+            first,
+            count: items.len(),
+            next: index + 1,
+        });
+
+        if items.len() <= 4 {
+            return;
+        }
+
+        // Split at the median of the bounding box centers along the longest axis.
         let axis = bbox.longest_axis();
+        let mid = items.len() / 2;
+        items.select_nth_unstable_by(mid, |(a, _), (b, _)| {
+            (a[axis].min + a[axis].max).total_cmp(&(b[axis].min + b[axis].max))
+        });
 
-        let cmp_fn = if axis == 0 {
-            Self::box_x_compare
-        } else if axis == 1 {
-            Self::box_y_compare
-        } else {
-            Self::box_z_compare
-        };
+        let (left, right) = items.split_at_mut(mid);
+        Self::build(left, first, nodes);
+        Self::build(right, first + mid, nodes);
+        nodes[index].count = 0;
+        nodes[index].next = nodes.len();
+    }
 
-        let object_span = end - start;
+    pub fn bounds(&self) -> Aabb {
+        self.nodes[0].bbox
+    }
 
-        let left;
-        let right: Arc<dyn Hittable>;
-        if object_span == 1 {
-            left = objects[start].clone();
-            right = Arc::new(EmptyHittable);
-        } else if object_span == 2 {
-            left = objects[start].clone();
-            right = objects[start + 1].clone();
-        } else {
-            objects[start..end].sort_by(cmp_fn);
+    pub fn closest_hit<'a, R>(
+        &'a self,
+        ray: Ray,
+        mut ray_t: Interval,
+        mut intersect: impl FnMut(&'a T, Interval) -> Option<(f32, R)>,
+    ) -> Option<(f32, &'a T, R)> {
+        let inv_direction = ray.direction.recip();
+        let mut result = None;
+        let mut index = 0;
+        while index < self.nodes.len() {
+            let node = &self.nodes[index];
+            if !node.bbox.hit(ray, inv_direction, ray_t) {
+                index = node.next;
+                continue;
+            }
 
-            let mid = start + object_span / 2;
-            left = Arc::new(Self::new(objects, start, mid, depth - 1));
-            right = Arc::new(Self::new(objects, mid, end, depth - 1));
+            // Branches have no objects. Their left child immediately follows.
+            for object in &self.objects[node.first..node.first + node.count] {
+                if let Some((t, hit)) = intersect(object, ray_t) {
+                    ray_t.max = t;
+                    result = Some((t, object, hit));
+                }
+            }
+            index += 1;
         }
-
-        Self { left, right, bbox }
-    }
-
-    pub fn from_hittable_list(mut list: HittableList, max_depth: i32) -> Self {
-        let len = list.objects.len();
-        Self::new(&mut list.objects, 0, len, max_depth)
-    }
-
-    #[inline]
-    fn box_compare(
-        a: &Arc<dyn Hittable>,
-        b: &Arc<dyn Hittable>,
-        axis_index: usize,
-    ) -> std::cmp::Ordering {
-        let a_axis_interval = a.bounding_box()[axis_index];
-        let b_axis_interval = b.bounding_box()[axis_index];
-        a_axis_interval.min.total_cmp(&b_axis_interval.min)
-    }
-
-    fn box_x_compare(a: &Arc<dyn Hittable>, b: &Arc<dyn Hittable>) -> std::cmp::Ordering {
-        Self::box_compare(a, b, 0)
-    }
-
-    fn box_y_compare(a: &Arc<dyn Hittable>, b: &Arc<dyn Hittable>) -> std::cmp::Ordering {
-        Self::box_compare(a, b, 1)
-    }
-
-    fn box_z_compare(a: &Arc<dyn Hittable>, b: &Arc<dyn Hittable>) -> std::cmp::Ordering {
-        Self::box_compare(a, b, 2)
+        result
     }
 }
 
-impl Hittable for BvhNode {
-    #[inline]
-    fn hit(&self, ray: Ray, ray_t: Interval, rng: &mut dyn RngCore) -> Option<HitRecord> {
-        if !self.bbox.hit(ray, ray_t) {
-            return None;
-        }
+impl Bvh<Arc<dyn Hittable>> {
+    pub fn from_hittable_list(list: HittableList) -> Self {
+        Self::new(list.objects, |object| object.bounding_box())
+    }
+}
 
-        let hit_left = self.left.hit(ray, ray_t, rng);
-        let right_max_t = if let Some(ref hit_record_left) = hit_left {
-            hit_record_left.t
-        } else {
-            ray_t.max
-        };
-        let hit_right = self
-            .right
-            .hit(ray, Interval::new(ray_t.min, right_max_t), rng);
-
-        hit_right.or(hit_left)
+impl Hittable for Bvh<Arc<dyn Hittable>> {
+    fn hit(&self, ray: Ray, ray_t: Interval, rng: &mut dyn RngCore) -> Option<HitRecord<'_>> {
+        self.closest_hit(ray, ray_t, |object, interval| {
+            let hit = object.hit(ray, interval, rng)?;
+            Some((hit.t, hit))
+        })
+        .map(|(_, _, hit)| hit)
     }
 
     fn bounding_box(&self) -> Aabb {
-        self.bbox
-    }
-
-    fn pdf_value(&self, _origin: Vec3, _direction: Vec3, _rng: &mut dyn RngCore) -> f32 {
-        0.0
-    }
-
-    fn random(&self, _origin: Vec3, _rng: &mut dyn RngCore) -> Vec3 {
-        Vec3::X
+        self.bounds()
     }
 }
