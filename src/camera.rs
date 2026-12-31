@@ -238,8 +238,31 @@ impl Camera {
         };
 
         let bsdf = hit.material;
-        let emitted = bsdf.emitted(&hit);
+        let mut direct = bsdf.emitted(&hit);
         let wo = -ray.direction.normalize();
+
+        for light in &lights.directional_lights {
+            let wi = light.sample_direction(rng);
+            let value = bsdf.evaluate(&hit, wo, wi).value;
+            if value == Vec3::ZERO {
+                continue;
+            }
+
+            let mut radiance = light.color * light.intensity;
+            if light.cast_shadows {
+                let shadow = Ray::new(hit.point, wi);
+                let mut interval = Interval::new(0.001, f32::INFINITY);
+                while let Some(blocker) = world.hit(shadow, interval, rng) {
+                    radiance *= blocker.material.shadow_transmission(&blocker);
+                    if radiance == Vec3::ZERO {
+                        break;
+                    }
+                    interval.min = blocker.t + 0.001;
+                }
+            }
+            direct += value * radiance;
+        }
+
         let p_light = if lights.objects.is_empty() {
             0.0
         } else {
@@ -250,14 +273,14 @@ impl Camera {
         } else if let Some(sample) = bsdf.sample(&hit, wo, rng) {
             sample
         } else {
-            return emitted;
+            return direct;
         };
 
         let (direction, weight) = match sample {
             BsdfSample::Direction(wi) => {
                 let eval = bsdf.evaluate(&hit, wo, wi);
                 if eval.value == Vec3::ZERO {
-                    return emitted;
+                    return direct;
                 }
 
                 // Either sampler could have generated wi. Use the full mixture density.
@@ -266,7 +289,7 @@ impl Camera {
                     pdf += p_light * lights.pdf_value(hit.point, wi, rng);
                 }
                 if !pdf.is_finite() || pdf <= 0.0 {
-                    return emitted;
+                    return direct;
                 }
                 (wi, eval.value / pdf)
             }
@@ -274,6 +297,6 @@ impl Camera {
         };
 
         let scattered = Ray::new(hit.point, direction);
-        emitted + weight * self.ray_color(scattered, depth - 1, world, lights, rng)
+        direct + weight * self.ray_color(scattered, depth - 1, world, lights, rng)
     }
 }

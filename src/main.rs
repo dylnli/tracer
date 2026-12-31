@@ -23,7 +23,7 @@ use glam::{Mat4, Quat, Vec2, Vec3, vec3};
 use crate::{
     bvh::Bvh,
     camera::Camera,
-    hittable_list::HittableList,
+    hittable_list::{DirectionalLight, HittableList},
     material::{DiffuseLight, PrincipledBsdf},
     mesh::load_obj_meshes,
     quad::Quad,
@@ -158,6 +158,13 @@ fn main() -> anyhow::Result<()> {
     world.add(rim.clone());
     lights.add(key);
     lights.add(rim);
+    lights.add_directional(DirectionalLight {
+        direction: vec3(-0.65, -1.0, -0.25),
+        color: vec3(1.0, 0.92, 0.75),
+        intensity: 0.6,
+        angular_diameter: 0.53,
+        cast_shadows: true,
+    });
 
     let bvh = Bvh::from_hittable_list(world);
     let image_width = 960;

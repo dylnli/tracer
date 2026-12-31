@@ -32,6 +32,10 @@ pub trait Bsdf: Send + Sync + Debug {
         Vec3::ZERO
     }
 
+    fn shadow_transmission(&self, _hit: &HitRecord) -> Vec3 {
+        Vec3::ZERO
+    }
+
     // How often to aim directly at a light instead of sampling the BSDF.
     fn light_probability(&self) -> f32 {
         0.5
@@ -108,6 +112,14 @@ impl PrincipledBsdf {
 }
 
 impl Bsdf for PrincipledBsdf {
+    fn shadow_transmission(&self, hit: &HitRecord) -> Vec3 {
+        if self.transmission == 0.0 || self.metallic == 1.0 {
+            return Vec3::ZERO;
+        }
+        // Approximate straight-through shadows with the same tint per interface as glass.
+        self.color(hit).map(f32::sqrt) * ((1.0 - self.metallic) * self.transmission)
+    }
+
     fn emitted(&self, hit: &HitRecord) -> Vec3 {
         if hit.front_face {
             self.emission
